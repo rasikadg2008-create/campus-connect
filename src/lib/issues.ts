@@ -31,7 +31,18 @@ export interface Issue {
   reporter: string;
   createdAt: string;
   updatedAt: string;
+  assignee?: string;
+  resolutionNote?: string;
+  resolvedAt?: string;
+  /** Smart Priority Engine suggestion at submit time (demo, rule-based). */
+  suggestedPriority?: Priority;
+  priorityReason?: string;
+  history: HistoryEntry[];
 }
+
+export interface HistoryEntry { at: string; status: Status; text: string; by: string }
+
+export const TEAMS = ["Unassigned", "Electrical Team", "Plumbing Team", "Housekeeping", "Civil Works", "IT Support"] as const;
 
 export const issueInputSchema = z.object({
   title: z.string().trim().min(5, "Title must be at least 5 characters").max(100, "Title must be under 100 characters"),
@@ -51,6 +62,7 @@ export const NEXT_STATUS: Record<Status, Status | null> = {
 };
 
 const KEY = "campuspulse.issues.v1";
+const MINE_KEY = "campuspulse.myReports.v1";
 
 function daysAgo(d: number, h = 10) {
   const t = new Date();
@@ -58,6 +70,8 @@ function daysAgo(d: number, h = 10) {
   t.setHours(h, (d * 7) % 60, 0, 0);
   return t.toISOString();
 }
+
+const SEED_TEAM: Record<Category, string> = { Electrical: "Electrical Team", Plumbing: "Plumbing Team", Cleanliness: "Housekeeping", Infrastructure: "Civil Works", Other: "IT Support" };
 
 export function buildSeed(): Issue[] {
   const raw: [string, Category, string, Priority, Status, number, string, string][] = [
@@ -82,11 +96,19 @@ export function buildSeed(): Issue[] {
   ];
   return raw.map(([title, category, location, priority, status, d, reporter, description], i) => {
     const createdAt = daysAgo(d, 8 + (i % 10));
+    const startedAt = daysAgo(Math.max(0, d - 1), 11);
+    const resolvedAt = daysAgo(Math.max(0, d - 1 - (i % 3)), 16);
+    const team = SEED_TEAM[category];
+    const history: HistoryEntry[] = [{ at: createdAt, status: "Pending", text: "Report submitted", by: reporter }];
+    if (status !== "Pending") history.push({ at: startedAt, status: "In Progress", text: `Assigned to ${team}, work started`, by: "Admin" });
+    if (status === "Resolved") history.push({ at: resolvedAt, status: "Resolved", text: "Fixed and verified on site", by: team });
     return {
       id: `CP-${String(1001 + i)}`,
       title, category, location, priority, status, reporter, description,
-      createdAt,
-      updatedAt: status === "Pending" ? createdAt : daysAgo(Math.max(0, d - 1), 15),
+      createdAt, history,
+      updatedAt: history[history.length - 1]!.at,
+      ...(status !== "Pending" ? { assignee: team } : {}),
+      ...(status === "Resolved" ? { resolvedAt, resolutionNote: "Fixed and verified on site" } : {}),
     };
   });
 }
@@ -109,12 +131,20 @@ function load() {
     } else {
       const parsed = JSON.parse(raw);
       if (!Array.isArray(parsed)) throw new Error("Stored data is corrupted");
-      state = { status: "ready", issues: parsed as Issue[] };
+      state = { status: "ready", issues: (parsed as Issue[]).map(normalize) };
     }
   } catch (e) {
     state = { status: "error", message: e instanceof Error ? e.message : "Could not read saved data" };
   }
   emit();
+}
+
+/** Upgrade reports saved by older versions (no history yet). */
+export function normalize(i: Issue): Issue {
+  if (Array.isArray(i.history) && i.history.length) return i;
+  const h: HistoryEntry[] = [{ at: i.createdAt, status: "Pending", text: "Report submitted", by: i.reporter }];
+  if (i.status !== "Pending") h.push({ at: i.updatedAt, status: i.status, text: `Marked ${i.status}`, by: "Admin" });
+  return { ...i, history: h, ...(i.status === "Resolved" && !i.resolvedAt ? { resolvedAt: i.updatedAt } : {}) };
 }
 
 function persist(issues: Issue[]) {
@@ -143,7 +173,7 @@ function current(): Issue[] {
   return state.status === "ready" ? state.issues : [];
 }
 
-export function createIssue(input: IssueInput): Issue {
+export function createIssue(input: IssueInput, meta?: { suggestedPriority: Priority; priorityReason: string }): Issue {
   const data = issueInputSchema.parse(input);
   const list = current();
   const maxNum = list.reduce((m, i) => Math.max(m, Number(i.id.replace("CP-", "")) || 0), 1000);
@@ -154,14 +184,33 @@ export function createIssue(input: IssueInput): Issue {
     description: data.description, priority: data.priority,
     reporter: data.reporter || "Anonymous student",
     status: "Pending", createdAt: now, updatedAt: now,
+    history: [{ at: now, status: "Pending", text: "Report submitted", by: data.reporter || "Anonymous student" }],
     ...(data.image ? { image: data.image } : {}),
+    ...(meta ?? {}),
   };
   persist([issue, ...list]);
+  try { window.localStorage.setItem(MINE_KEY, JSON.stringify([issue.id, ...getMyReportIds()])); } catch { /* ignore */ }
   return issue;
 }
 
-export function updateIssue(id: string, patch: Partial<Omit<Issue, "id" | "createdAt">>) {
-  persist(current().map((i) => (i.id === id ? { ...i, ...patch, updatedAt: new Date().toISOString() } : i)));
+export function getMyReportIds(): string[] {
+  try { const v = JSON.parse(window.localStorage.getItem(MINE_KEY) || "[]"); return Array.isArray(v) ? v : []; } catch { return []; }
+}
+
+export function updateIssue(id: string, patch: Partial<Omit<Issue, "id" | "createdAt" | "history">>, log?: string) {
+  const now = new Date().toISOString();
+  persist(current().map((i) => {
+    if (i.id !== id) return i;
+    const next: Issue = { ...i, ...patch, updatedAt: now };
+    const entries: HistoryEntry[] = [];
+    if (patch.status && patch.status !== i.status) {
+      entries.push({ at: now, status: patch.status, text: log || `Status changed to ${patch.status}`, by: "Admin" });
+      if (patch.status === "Resolved") next.resolvedAt = now;
+      else delete next.resolvedAt;
+    } else if (log) entries.push({ at: now, status: next.status, text: log, by: "Admin" });
+    next.history = [...(i.history ?? []), ...entries];
+    return next;
+  }));
 }
 
 export function deleteIssue(id: string) {
@@ -169,6 +218,7 @@ export function deleteIssue(id: string) {
 }
 
 export function resetDemoData() {
+  try { window.localStorage.removeItem(MINE_KEY); } catch { /* ignore */ }
   persist(buildSeed());
 }
 
@@ -210,4 +260,29 @@ export function timeAgo(iso: string) {
   const h = Math.floor(m / 60); if (h < 24) return `${h}h ago`;
   const d = Math.floor(h / 24); if (d < 30) return `${d}d ago`;
   return new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+}
+
+export function locationBreakdown(issues: Issue[]) {
+  const m = new Map<string, number>();
+  issues.forEach((i) => m.set(i.location, (m.get(i.location) ?? 0) + 1));
+  return [...m.entries()].map(([location, count]) => ({ location, count })).sort((a, b) => b.count - a.count);
+}
+
+export function statusBreakdown(issues: Issue[]) {
+  return STATUSES.map((s) => ({ status: s, count: issues.filter((i) => i.status === s).length }));
+}
+
+/** Average hours from report to resolution, over resolved reports. null if none. */
+export function avgResolutionHours(issues: Issue[]) {
+  const r = issues.filter((i) => i.status === "Resolved" && i.resolvedAt);
+  if (!r.length) return null;
+  const total = r.reduce((s, i) => s + (new Date(i.resolvedAt!).getTime() - new Date(i.createdAt).getTime()), 0);
+  return Math.max(0, Math.round(total / r.length / 36e5));
+}
+
+export function formatDuration(hours: number | null) {
+  if (hours === null) return "—";
+  if (hours < 24) return `${hours}h`;
+  const d = Math.floor(hours / 24), h = hours % 24;
+  return h ? `${d}d ${h}h` : `${d}d`;
 }

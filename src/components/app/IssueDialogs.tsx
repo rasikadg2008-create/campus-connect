@@ -1,4 +1,4 @@
-import { CalendarDays, MapPin, Tag, User } from "lucide-react";
+import { CalendarDays, MapPin, Tag, User, Users } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -8,10 +8,12 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import {
-  CATEGORIES, LOCATIONS, PRIORITIES, STATUSES, issueInputSchema, updateIssue,
+  CATEGORIES, LOCATIONS, PRIORITIES, issueInputSchema, timeAgo, updateIssue,
   type Category, type Issue, type Priority, type Status,
 } from "@/lib/issues";
 import { PriorityBadge, StatusBadge } from "./badges";
+
+const dot: Record<Status, string> = { Pending: "bg-warning", "In Progress": "bg-info", Resolved: "bg-success" };
 
 export function IssueDetailDialog({ issue, onOpenChange }: { issue: Issue | null; onOpenChange: (o: boolean) => void }) {
   return (
@@ -32,6 +34,7 @@ export function IssueDetailDialog({ issue, onOpenChange }: { issue: Issue | null
                 [Tag, "Category", issue.category],
                 [MapPin, "Location", issue.location],
                 [User, "Reported by", issue.reporter],
+                [Users, "Assigned to", issue.assignee || "Unassigned"],
                 [CalendarDays, "Reported", new Date(issue.createdAt).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" })],
               ].map(([Icon, k, v]) => {
                 const I = Icon as typeof Tag;
@@ -43,6 +46,22 @@ export function IssueDetailDialog({ issue, onOpenChange }: { issue: Issue | null
                 );
               })}
             </dl>
+            {issue.resolutionNote && issue.status === "Resolved" && (
+              <div className="rounded-xl border border-success/30 bg-success-soft p-3 text-sm"><p className="text-xs font-semibold text-success">Resolution note</p><p className="mt-1">{issue.resolutionNote}</p></div>
+            )}
+            {issue.priorityReason && <p className="text-xs text-muted-foreground"><b className="text-foreground">Smart Priority (demo) at submit:</b> {issue.suggestedPriority} — {issue.priorityReason}</p>}
+            <div>
+              <h3 className="text-sm font-semibold">Status history</h3>
+              <ol className="mt-3 space-y-3 border-l-2 pl-4" data-testid="history">
+                {[...(issue.history ?? [])].reverse().map((h, k) => (
+                  <li key={k} className="relative">
+                    <span className={`absolute -left-[23px] top-1 size-3 rounded-full border-2 border-card ${dot[h.status]}`} />
+                    <p className="text-sm font-medium">{h.text}</p>
+                    <p className="text-xs text-muted-foreground">{h.status} · {h.by} · {new Date(h.at).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" })} ({timeAgo(h.at)})</p>
+                  </li>
+                ))}
+              </ol>
+            </div>
           </>
         )}
       </DialogContent>
@@ -65,7 +84,7 @@ export function EditIssueDialog({ issue, onOpenChange }: { issue: Issue | null; 
       return;
     }
     try {
-      updateIssue(form.id, { title: r.data.title, category: r.data.category, location: r.data.location, description: r.data.description, priority: r.data.priority, status: form.status });
+      updateIssue(form.id, { title: r.data.title, category: r.data.category, location: r.data.location, description: r.data.description, priority: r.data.priority });
       toast.success(`${form.id} updated`);
       onOpenChange(false);
     } catch (e) {
@@ -107,13 +126,6 @@ export function EditIssueDialog({ issue, onOpenChange }: { issue: Issue | null; 
                 <Select value={form.location} onValueChange={(v) => setForm({ ...form, location: v })}>
                   <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
                   <SelectContent>{LOCATIONS.map((c) => <SelectItem key={c} value={c}>{c}</SelectItem>)}</SelectContent>
-                </Select>
-              </div>
-              <div className="grid gap-1.5">
-                <Label>Status</Label>
-                <Select value={form.status} onValueChange={(v) => setForm({ ...form, status: v as Status })}>
-                  <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
-                  <SelectContent>{STATUSES.map((c) => <SelectItem key={c} value={c}>{c}</SelectItem>)}</SelectContent>
                 </Select>
               </div>
             </div>

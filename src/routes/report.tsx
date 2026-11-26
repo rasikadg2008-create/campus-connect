@@ -1,6 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { CheckCircle2, ImagePlus, Loader2, Send, X } from "lucide-react";
-import { useRef, useState } from "react";
+import { AlertTriangle, CheckCircle2, Copy, ImagePlus, Loader2, Send, X } from "lucide-react";
+import { useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -10,6 +10,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { PageHeader } from "@/components/app/PageHeader";
 import { CATEGORIES, LOCATIONS, PRIORITIES, createIssue, issueInputSchema, useIssuesState, type Issue } from "@/lib/issues";
 import { cn } from "@/lib/utils";
+import { findSimilar, recommendPriority } from "@/lib/priority";
+import { SmartPriorityCard } from "@/components/app/SmartPriorityCard";
 
 export const Route = createFileRoute("/report")({
   head: () => ({
@@ -55,6 +57,10 @@ function ReportPage() {
   const [submitting, setSubmitting] = useState(false);
   const [done, setDone] = useState<Issue | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const inFlight = useRef(false);
+  const issues = s.status === "ready" ? s.issues : [];
+  const rec = useMemo(() => recommendPriority(form, issues), [form.title, form.description, form.category, form.location, issues]); // eslint-disable-line react-hooks/exhaustive-deps
+  const dupes = useMemo(() => findSimilar(form, issues).slice(0, 3), [form.title, form.description, form.category, form.location, issues]); // eslint-disable-line react-hooks/exhaustive-deps
   const set = (k: keyof typeof empty, v: string) => { setForm((f) => ({ ...f, [k]: v })); setErrors((e) => ({ ...e, [k]: "" })); };
 
   async function onFile(file?: File) {
@@ -75,10 +81,12 @@ function ReportPage() {
       return;
     }
     if (s.status !== "ready") { toast.error("Data is still loading, try again in a moment"); return; }
+    if (inFlight.current) return;
+    inFlight.current = true;
     setSubmitting(true);
     await new Promise((res) => setTimeout(res, 500));
     try {
-      const issue = createIssue(r.data);
+      const issue = createIssue(r.data, { suggestedPriority: rec.priority, priorityReason: rec.summary });
       setDone(issue);
       setForm(empty);
       toast.success(`Issue ${issue.id} submitted`);
@@ -86,6 +94,7 @@ function ReportPage() {
       toast.error(err instanceof Error ? err.message : "Could not submit report");
     } finally {
       setSubmitting(false);
+      inFlight.current = false;
     }
   }
 
@@ -94,9 +103,18 @@ function ReportPage() {
       <div className="mx-auto max-w-xl px-4 py-20 text-center fade-up">
         <div className="mx-auto grid size-16 place-items-center rounded-2xl bg-success-soft text-success"><CheckCircle2 className="size-8" /></div>
         <h1 className="mt-6 text-3xl font-bold">Report submitted</h1>
-        <p className="mt-2 text-muted-foreground">Your issue <span className="font-semibold text-foreground">{done.id}</span> — “{done.title}” — is now in the maintenance queue as <b>Pending</b>.</p>
+        <p className="mt-2 text-muted-foreground">“{done.title}” is now in the maintenance queue as <b>Pending</b>.</p>
+        <div className="mx-auto mt-6 w-fit rounded-2xl border bg-card px-6 py-4 shadow-card">
+          <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Your report ID</p>
+          <div className="mt-1 flex items-center gap-2">
+            <span className="font-display text-3xl font-bold text-primary" data-testid="report-id">{done.id}</span>
+            <Button size="icon" variant="ghost" aria-label="Copy report ID" onClick={() => { void navigator.clipboard?.writeText(done.id).then(() => toast.success("ID copied"), () => toast.error("Couldn't copy")); }}><Copy /></Button>
+          </div>
+        </div>
+        {done.priorityReason && <p className="mx-auto mt-4 max-w-md text-sm text-muted-foreground"><b className="text-foreground">Smart Priority (demo):</b> {done.priorityReason}</p>}
         <div className="mt-8 flex flex-wrap justify-center gap-3">
           <Button onClick={() => setDone(null)}>Report another</Button>
+          <Button asChild variant="outline"><Link to="/my-reports">Track my reports</Link></Button>
           <Button asChild variant="outline"><Link to="/issues">View all issues</Link></Button>
           <Button asChild variant="ghost"><Link to="/dashboard">Dashboard</Link></Button>
         </div>
@@ -134,6 +152,8 @@ function ReportPage() {
             <Err k="location" />
           </div>
         </div>
+        <SmartPriorityCard rec={rec} ready={!!(form.category && form.location && form.description.trim().length >= 10)}
+          chosen={form.priority} onUse={() => set("priority", rec.priority)} />
         <div className="grid gap-1.5">
           <Label>Priority *</Label>
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-4" role="radiogroup" aria-label="Priority">
@@ -151,6 +171,18 @@ function ReportPage() {
           <Textarea id="desc" rows={5} maxLength={1000} placeholder="What's wrong, since when, and anything that would help the team find it." value={form.description} onChange={(e) => set("description", e.target.value)} className={field("description")} />
           <Err k="description" />
         </div>
+        {dupes.length > 0 && (
+          <div className="rounded-xl border border-warning/40 bg-warning-soft p-4 text-sm" role="status" data-testid="duplicate-warning">
+            <p className="flex items-center gap-2 font-semibold text-warning"><AlertTriangle className="size-4" /> This may already be reported</p>
+            <p className="mt-1 text-muted-foreground">Open reports in the same place and category with similar wording:</p>
+            <ul className="mt-2 space-y-1">
+              {dupes.map(({ issue, score }) => (
+                <li key={issue.id} className="flex justify-between gap-3"><span><b>{issue.id}</b> · {issue.title} <span className="text-muted-foreground">({issue.status})</span></span><span className="shrink-0 text-xs text-muted-foreground">{Math.round(score * 100)}% match</span></li>
+              ))}
+            </ul>
+            <p className="mt-2 text-xs text-muted-foreground">You can still submit — similar reports raise the suggested priority.</p>
+          </div>
+        )}
         <div className="grid gap-1.5">
           <Label>Photo <span className="font-normal text-muted-foreground">(optional, max 2 MB)</span></Label>
           <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={(e) => { void onFile(e.target.files?.[0]); e.target.value = ""; }} />
