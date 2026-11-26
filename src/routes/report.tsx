@@ -114,7 +114,7 @@ function ReportPage() {
         {done.priorityReason && <p className="mx-auto mt-4 max-w-md text-sm text-muted-foreground"><b className="text-foreground">Smart Priority (demo):</b> {done.priorityReason}</p>}
         <div className="mt-8 flex flex-wrap justify-center gap-3">
           <Button onClick={() => setDone(null)}>Report another</Button>
-          <Button asChild variant="outline"><Link to="/my-reports">Track my reports</Link></Button>
+          
           <Button asChild variant="outline"><Link to="/issues">View all issues</Link></Button>
           <Button asChild variant="ghost"><Link to="/dashboard">Dashboard</Link></Button>
         </div>

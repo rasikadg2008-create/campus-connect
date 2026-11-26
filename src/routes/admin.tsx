@@ -88,7 +88,7 @@ function AdminPage() {
   function setStatus(i: Issue, status: Status) {
     if (status === i.status) return;
     if (status === "Resolved") { setResolving(i); return; }
-    safe(() => updateIssue(i.id, { status, ...(status !== "Resolved" ? { resolutionNote: "" } : {}) }), `${i.id} → ${status}`);
+    safe(() => updateIssue(i.id, { status, resolutionNote: "" }), `${i.id} → ${status}`);
   }
 
   const resetBtn = (
